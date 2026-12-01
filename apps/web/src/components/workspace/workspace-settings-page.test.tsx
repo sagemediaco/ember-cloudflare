@@ -697,18 +697,28 @@ describe("Version", () => {
       expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "How to try a beta": TRYING_BETAS });
     });
 
-    it("offers no beta while a newer release is out to update to, or the beta isn't newer", async () => {
-      release = { ...newerFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true } };
+    it.each([
+      { on: "a release", name: "0.1", beta: false },
+      { on: "a beta the release has passed", name: "0.2 beta 1", beta: true },
+    ])("offers the beta beside a newer release to update to, to $on, so that it isn't missed", async ({ name, beta }) => {
+      const copy = { repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true };
+      release = { ...newerFor(copy), release: name, beta, newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true } };
       showPage();
-      let shown = await card();
+      const shown = await card();
       expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.2 is available");
-      expect(betaBox()).not.toBeInTheDocument();
+      expect(shown).toHaveTextContent(`This is Ember ${name}.`);
       expect(Object.keys(linksIn(shown))).toEqual(["What's new", "Open GitHub action to update"]);
-      cleanup();
+      const box = shownBetaBox();
+      expect(shown.nextElementSibling).toBe(box);
+      expect(within(box).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
+      expect(box).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
+      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
+    });
 
+    it("offers no beta that isn't newer", async () => {
       release = { ...betaOutFor(), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: false } };
       showPage();
-      shown = await card();
+      const shown = await card();
       // The newest beta, as no newer one is out.
       expect(shown.textContent).toBe(`Ember 0.3 beta 1This is the newest beta, ahead of Ember 0.2, the newest release.Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
@@ -1236,8 +1246,8 @@ describe("Sign in with Memberful", () => {
     apiKey: "K3w9mZsQp7vLx2Nc8RfT4yHb",
     webhookSecret: "a91c6e7f0b2d4e58b3f6a1c9d0e7b2f4",
   };
-  /** What the card says of Memberful while it has the site's keys. */
-  const LETS_MEMBERS_IN = `Members of ${SITE} join and sign in with their Memberful account. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`;
+  /** What the card says of Memberful while it has the site's keys, and Ember can't send email. */
+  const LETS_MEMBERS_IN = `Members of ${SITE} join and sign in with their Memberful account. Once Ember can send email, they can sign in on its own sign-in page with a code it emails them. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`;
   /** And while it hasn't, and is off. */
   const SETS_UP_FIRST = "Members of a Memberful site join and sign in with their Memberful account. Turning this on sets up Memberful first.";
   const memberfulSwitch = () => screen.findByRole("switch", { name: "Memberful" });
@@ -1491,10 +1501,48 @@ describe("Sign in with Memberful", () => {
     expect(await joinLink()).toBeInTheDocument();
   });
 
+  it("says members sign in on Ember's own sign-in page with a code it emails them while it can send email", async () => {
+    serve(withMemberful({ ...withKeys, email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: "Ember <ember@example.com>" } }));
+    showPage();
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(
+      `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
+    );
+    expect(within(memberfulCard()).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+  });
+
+  it("offers Set up email beside Change keys until Ember can send email, after which members sign in with a code it emails them", async () => {
+    serve(withMemberful(withKeys));
+    const { user } = showPage();
+    const on = await memberfulSwitch();
+    expect(on).toHaveAccessibleDescription(LETS_MEMBERS_IN);
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys", "Set up email"]);
+
+    await user.click(within(memberfulCard()).getByRole("button", { name: "Set up email" }));
+    await user.click(await screen.findByRole("radio", { name: "Cloudflare Email Service" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
+    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Done" }));
+    expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
+    expect(on).toHaveAccessibleDescription(
+      `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
+    );
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys"]);
+  });
+
+  it("offers Set up email alone while the deployment's secrets give the keys and take webhooks, and Ember can't send email", async () => {
+    serve(withMemberful({ ...withKeys, memberfulKeys: "secret" }));
+    showPage();
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(LETS_MEMBERS_IN);
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Set up email"]);
+  });
+
   it("says the deployment's secrets give the keys, with nothing to set up, and how to hear Memberful's webhooks while they lack what that takes", async () => {
     serve(withMemberful({ ...withKeys, memberfulKeys: "secret", memberfulWebhooks: false }));
     showPage();
     expect(await memberfulSwitch()).toBeChecked();
+    // Nor whether members sign in with a code Ember emails them, since the secrets may lack the API key that takes.
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(expect.not.stringContaining("code"));
     const card = memberfulCard();
     expect(card).toHaveTextContent("The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest.");
     const steps = within(card).getByRole("list", { name: "Steps to sign out members whose membership lapses" });
@@ -2129,7 +2177,7 @@ describe("Sending email", () => {
     const email = await screen.findByRole("region", { name: "Email" });
     const following = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(following(screen.getByRole("region", { name: "Who can join" }), email)).toBe(true);
-    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password.");
+    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
 
     await user.click(within(email).getByRole("button", { name: "Set up email" }));
     await user.click(await screen.findByRole("radio", { name: "Cloudflare Email Service" }));
@@ -2160,7 +2208,7 @@ describe("Sending email", () => {
     await user.click(within(email).getByRole("button", { name: "Stop sending email" }));
     expect(await within(email).findByRole("button", { name: "Set up email" })).toBeInTheDocument();
     expect(saved()).toEqual([{ emailFrom: null }]);
-    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password.");
+    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
     expect(within(screen.getByRole("region", { name: "Invite by email" })).getByRole("button", { name: "Create invite links" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Email domain" })).toHaveAccessibleDescription(
       "It's on, but Ember can't send email, so nobody gets a link to join with until email is set up.",
@@ -2199,7 +2247,7 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
     const check = await screen.findByTitle<HTMLIFrameElement>("Turnstile's check");
     act(() => void window.dispatchEvent(new MessageEvent("message", { data: { turnstileCheck: { token: "XXXX.DUMMY.TOKEN.XXXX" } }, origin: location.origin, source: check.contentWindow })));
     await user.click(await screen.findByRole("button", { name: "Done" }));
-    expect(turnstile).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password, is a person.");
+    expect(turnstile).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password or sign in, is a person.");
     expect(turnstileSwitch).toBeChecked();
     expect(openCard).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up is a person.");
     expect(openCard).not.toHaveTextContent("in an hour");

@@ -512,6 +512,32 @@ export interface SavedPasswordReset {
 }
 
 /**
+ * A code Ember emailed a member of the Memberful site to sign in with, as it's kept: its digest, the
+ * address it went to, the site whose member has it, and when it was made and stops working.
+ */
+export interface SavedMemberfulCode {
+  emailAddress: string;
+  codeDigest: string;
+  site: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/**
+ * A code Ember emailed the address a Memberful account has, for someone here to connect that account to
+ * theirs from their profile, as it's kept: what a code to sign in with is kept with, and whose account
+ * it connects, with the digest of the password that checked out as they asked for it.
+ */
+export type SavedMemberfulConnectionCode = SavedMemberfulCode & Connecting;
+
+/** What trying a code to connect a Memberful account answers: its digest, the site it was emailed for, and the password it goes with. */
+export interface TriedMemberfulConnectionCode {
+  codeDigest: string;
+  site: string;
+  passwordDigest: string;
+}
+
+/**
  * The sessions a new password ends, all of its person's but `kept`, the one saving it, whose sockets it
  * closes with `code` in every room they're in, due at `dueAt`, and the push subscriptions it forgets with
  * them, all of theirs but those at `pushEndpoint`, its browser's. `kept` stays signed in, but the sign-in
@@ -749,6 +775,8 @@ export interface AppliedEvents {
   active: { at: string; userIds: UserId[] } | null;
   /** The new messages' pushes, oldest message first, when they were asked for. */
   pushes: MessagePush[];
+  /** The new messages' notifications, oldest message first, for the apps of those asked about that show them themselves. */
+  notifications: AppNotifications[];
   /** The new messages' deliveries to bots' webhooks, oldest message first. */
   webhooks: MessageWebhook[];
   /** The new messages @ember and the agents are to answer, oldest first, each agent mentioned once. */
@@ -783,6 +811,16 @@ export interface MessagePush {
  */
 export interface InvitationPush extends MessagePush {
   ttl: number;
+}
+
+/**
+ * A notification, as a push would show it, for the apps of `userIds` that show notifications themselves,
+ * as the desktop app does, which can't be pushed to: `id` names what it's of, as every app is told it.
+ */
+export interface AppNotifications {
+  id: string;
+  notification: PushPayload;
+  userIds: UserId[];
 }
 
 /** One of someone's push subscriptions, with the user agent of the browser that saved it, if it sent one. */
@@ -986,6 +1024,9 @@ const COUNT_EMAIL_LINK_REQUEST = `INSERT INTO email_link_requests (email_address
     count = CASE WHEN email_link_requests.counted_since > ?3 THEN email_link_requests.count + 1 ELSE 1 END
   RETURNING count, counted_since`;
 
+/** How many times the address ?1 has been counted in the hour its count is of, if that hour began after ?2. */
+const EMAIL_LINK_REQUESTS_OF = `SELECT count FROM email_link_requests WHERE email_address = lower(?1) AND counted_since > ?2`;
+
 /** Takes back a time the address ?1 was counted in the hour that began at ?2, while its count is of that hour still. */
 const UNCOUNT_EMAIL_LINK_REQUEST = `UPDATE email_link_requests SET count = count - 1 WHERE email_address = lower(?1) AND counted_since = ?2 AND count > 0`;
 
@@ -1026,6 +1067,23 @@ const TRY_PASSWORD_RESET = `UPDATE password_resets SET attempts = attempts + 1 W
 
 /** Whose that code is, if its digest is ?3. */
 const PASSWORD_RESET_HOLDER = `SELECT user_id FROM password_resets WHERE ${WORKING_PASSWORD_RESET} AND code_digest = ?3`;
+
+/**
+ * Keeps the code Ember emailed the address ?1 to sign in with Memberful, whose digest is ?2, for the
+ * member of the site ?3 who has it, made at ?4 and working until ?5, in place of any the address had, and
+ * not tried yet. The address is kept in lowercase, so that its case keeps no code of its own.
+ */
+const SAVE_MEMBERFUL_CODE = `INSERT INTO memberful_codes (email_address, code_digest, site, created_at, expires_at) VALUES (lower(?1), ?2, ?3, ?4, ?5)
+  ON CONFLICT (email_address) DO UPDATE SET code_digest = excluded.code_digest, site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+
+/** Deletes the codes to sign in with Memberful that stopped working at ?1 or before, which nobody used. */
+const FORGET_EXPIRED_MEMBERFUL_CODES = `DELETE FROM memberful_codes WHERE expires_at <= ?1`;
+
+/** Counts a try of the code that works at ?2 for the address ?1, while it has been tried fewer than ?3 times, answering its digest and its site. */
+const TRY_MEMBERFUL_CODE = `UPDATE memberful_codes SET attempts = attempts + 1 WHERE email_address = lower(?1) AND expires_at > ?2 AND attempts < ?3 RETURNING code_digest, site`;
+
+/** Spends that code, if its digest is ?3, answering it if it did. */
+const SPEND_MEMBERFUL_CODE = `DELETE FROM memberful_codes WHERE email_address = lower(?1) AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
 
 /** The active person whose email address is exactly ?, and their password's digest, unless they have no password. */
 const PASSWORD_FOR = `SELECT id, password_digest FROM users WHERE email_address = ? AND status = ${ACTIVE} AND password_digest <> ''`;
@@ -1125,16 +1183,42 @@ const CONNECT_IDENTITY = `INSERT INTO identities (issuer, subject, user_id, chec
   RETURNING user_id`;
 
 /**
- * Links the account at issuer ?1 with subject ?2, its membership read at ?3, named ?5 with the email
- * address ?6, at ?4, to whoever here has the address ?7, whatever its case, if only one person does, and
- * they can have one connected and aren't connected to another account there: what signing in for the
- * first time does with an address the single sign-on provider verified, while it's set to. Only someone
- * who proved the address is theirs here too, by joining with a link emailed to it, and hasn't changed it
- * since, is linked by it, so that nobody can claim a colleague's address ahead of them, and never an
+ * Keeps the code Ember emailed the address ?3 for the person ?1 to connect the Memberful account that has
+ * it, at the site ?5, whose digest is ?4, made at ?6 and working until ?7, in place of any they had, and
+ * not tried yet, if they can connect one and their password's digest is still ?2, or "" without one, as it
+ * was checked. The address is kept in lowercase, as a code to sign in with's is.
+ */
+const SAVE_MEMBERFUL_CONNECTION_CODE = `INSERT INTO memberful_connection_codes (user_id, password_digest, email_address, code_digest, site, created_at, expires_at)
+  SELECT id, ?2, lower(?3), ?4, ?5, ?6, ?7 FROM users WHERE id = ?1 AND ${CONNECTABLE} AND coalesce(password_digest, '') = ?2
+  ON CONFLICT (user_id) DO UPDATE SET password_digest = excluded.password_digest, email_address = excluded.email_address, code_digest = excluded.code_digest,
+    site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+
+/** Deletes the codes to connect a Memberful account that stopped working at ?1 or before, which nobody used. */
+const FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES = `DELETE FROM memberful_connection_codes WHERE expires_at <= ?1`;
+
+/**
+ * Counts a try of the code that works at ?3 for the person ?1 to connect the Memberful account with the
+ * address ?2, while it has been tried fewer than ?4 times, answering its digest, its site, and the
+ * password it goes with.
+ */
+const TRY_MEMBERFUL_CONNECTION_CODE = `UPDATE memberful_connection_codes SET attempts = attempts + 1
+  WHERE user_id = ?1 AND email_address = lower(?2) AND expires_at > ?3 AND attempts < ?4 RETURNING code_digest, site, password_digest`;
+
+/** Spends the person ?1's code to connect a Memberful account, while it works at ?2, if its digest is ?3, answering it if it did. */
+const SPEND_MEMBERFUL_CONNECTION_CODE = `DELETE FROM memberful_connection_codes WHERE user_id = ?1 AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
+
+/**
+ * Links the account at issuer ?1 with subject ?2, signed in with by way of ?8, its membership read at ?3,
+ * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, whatever its case, if
+ * only one person does, and they can have one connected and aren't connected to another account there:
+ * what signing in for the first time does with an address the single sign-on provider verified, while
+ * it's set to, or one a code Ember emailed proved the Memberful member's. Only someone who proved the
+ * address is theirs here too, by joining with a link emailed to it, and hasn't changed it since, is
+ * linked by it, so that nobody can claim a colleague's address ahead of them, and never an
  * administrator, who connects one from their profile, with their password.
  */
 const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
-  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, 'sso' FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
+  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
     AND users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}
     AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(?7)) = 1
     AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
@@ -1839,6 +1923,15 @@ function invitationPushes(roomId: RoomId, rows: InvitationPushRow[]): Invitation
   return [{ payload: invitationPayload(roomId, { kind, name }, inviter_name), deliveries: rows.map(deliveryOf), ttl: INVITATION_TTL_SECONDS }];
 }
 
+/** A new message's notification, for the people `MESSAGE_NOTIFICATIONS` found it reaches: none when it found nobody. */
+function messageNotifications(roomId: RoomId, { message }: RoomEvent, rows: NotifiedRow[]): AppNotifications[] {
+  if (rows.length === 0) return [];
+  const [{ kind, name, author_name }] = rows as [NotifiedRow];
+  const { id, plainText, parentId } = message!;
+  const notification = messagePayload(roomId, { kind, name }, author_name, plainText, parentId === undefined ? undefined : { parentId, replyId: id });
+  return [{ id: `message:${id}`, notification, userIds: userIdsOf(rows) }];
+}
+
 /** Whether `ROOM_RANKED` found that the shared order ranks the room. */
 const isRanked = (rows: unknown[]) => (rows as Array<{ ranked: number }>)[0]?.ranked === 1;
 
@@ -2096,6 +2189,15 @@ export const HUDDLE_INVITEES = `SELECT memberships.user_id FROM memberships JOIN
     AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND NOT ${blockedBy("?3")}`;
 
 /**
+ * Whom of the people a JSON list ?3 names an invitation into room ?1's huddle by ?2 reaches, as
+ * `HUDDLE_INVITEES` has it, for the rows `memberships` and `users` read, leaving out guests unless ?4
+ * says they can stay signed in, and anyone whose notifications are paused past ?5, now (`notPaused`).
+ */
+const REACHED_BY_INVITATION = `rooms.id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?3))
+    AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND (users.guest = 0 OR ?4 = 1) AND ${notPaused("?5")}
+    AND NOT ${blockedBy("?2")}`;
+
+/**
  * Where an invitation into room ?1's huddle by ?2 is pushed: to the subscriptions of those of the
  * people a JSON list ?3 names whom it reaches, as `HUDDLE_INVITEES` has it, in the order they were
  * saved. Guests are left out unless ?4 says they can stay signed in, and anyone whose notifications are
@@ -2109,10 +2211,18 @@ export const INVITATION_PUSHES = `SELECT push_subscriptions.id, push_subscriptio
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
     JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
-  WHERE rooms.id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?3))
-    AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND (users.guest = 0 OR ?4 = 1) AND ${notPaused("?5")}
-    AND NOT ${blockedBy("?2")}
+  WHERE ${REACHED_BY_INVITATION}
   ORDER BY push_subscriptions.id`;
+
+/**
+ * Whose apps an invitation is sent to as a notification, as `INVITATION_PUSHES` has it pushed, with the
+ * same parameters: each of those it reaches once, with the room and the name of whoever invites.
+ */
+export const INVITATION_NOTIFICATIONS = `SELECT memberships.user_id, rooms.kind, rooms.name, (SELECT name FROM users AS inviters WHERE inviters.id = ?2) AS inviter_name
+  FROM rooms
+    JOIN memberships ON memberships.room_id = rooms.id
+    JOIN users ON users.id = memberships.user_id
+  WHERE ${REACHED_BY_INVITATION}`;
 
 /** A room's huddle, as its row keeps it. */
 const HUDDLE = `SELECT huddle_started_at, huddle_user_ids FROM rooms WHERE id = ?`;
@@ -2444,25 +2554,55 @@ const pushesOfMessage = (whom: string) => `SELECT push_subscriptions.id, push_su
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
     JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
-  WHERE rooms.id = ?1 AND ?4 > rooms.applied_seq AND memberships.user_id <> ?2 AND memberships.created_at <= ?7 AND users.status = ${ACTIVE}
-    AND (users.guest = 0 OR ?5 = 1) AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
-    AND ${whom}
+  WHERE ${reachedByMessage(whom)}
   ORDER BY memberships.involvement = 'mentions', push_subscriptions.id`;
 
 /**
- * Where a new message is pushed (`pushesOfMessage`): to those at all messages, when it's in the room's
- * timeline, as ?8 says, and those at @mentions or all messages whom it mentions, a JSON list ?9, or who
- * follow the thread it's a reply in, a JSON list ?10.
+ * Whom of room ?1's members a new message, numbered ?4 and written at ?7, by ?2 reaches, as
+ * `pushesOfMessage` says, for the rows `memberships` and `users` read: those `whom` picks.
  */
-export const MESSAGE_PUSHES = pushesOfMessage(`((memberships.involvement = 'everything' AND ?8 = 1) OR (memberships.involvement IN ('everything', 'mentions')
-      AND (memberships.user_id IN (SELECT value FROM json_each(?9)) OR memberships.user_id IN (SELECT value FROM json_each(?10)))))`);
+const reachedByMessage = (whom: string) => `rooms.id = ?1 AND ?4 > rooms.applied_seq AND memberships.user_id <> ?2 AND memberships.created_at <= ?7 AND users.status = ${ACTIVE}
+    AND (users.guest = 0 OR ?5 = 1) AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
+    AND ${whom}`;
 
 /**
- * Where a new message that notifies everyone in its room, as @channel does, and @everyone in an open
- * room, where everyone is, is pushed (`pushesOfMessage`): to those at @mentions or all messages, as a
- * mention of each of them would be.
+ * Whose apps a new message is sent to as a notification: whom it reaches, as `pushesOfMessage` pushes it
+ * to their subscriptions, of those the JSON list `apps`, a parameter, names, whose apps show notifications
+ * themselves. Each comes once, with the room and its author's name.
  */
-export const ROOM_MENTION_PUSHES = pushesOfMessage(`memberships.involvement IN ('everything', 'mentions')`);
+const notificationsOfMessage = (whom: string, apps: string) => `SELECT memberships.user_id, rooms.kind, rooms.name,
+    (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
+  FROM rooms
+    JOIN memberships ON memberships.room_id = rooms.id
+    JOIN users ON users.id = memberships.user_id
+  WHERE ${reachedByMessage(whom)} AND memberships.user_id IN (SELECT value FROM json_each(${apps}))`;
+
+/**
+ * Whom a new message reaches, for `MESSAGE_PUSHES` and `MESSAGE_NOTIFICATIONS`: those at all messages,
+ * when it's in the room's timeline, as ?8 says, and those at @mentions or all messages whom it mentions,
+ * a JSON list ?9, or who follow the thread it's a reply in, a JSON list ?10.
+ */
+const REACHED_BY_MESSAGE = `((memberships.involvement = 'everything' AND ?8 = 1) OR (memberships.involvement IN ('everything', 'mentions')
+      AND (memberships.user_id IN (SELECT value FROM json_each(?9)) OR memberships.user_id IN (SELECT value FROM json_each(?10)))))`;
+
+/**
+ * Whom a new message that notifies everyone in its room, as @channel does, and @everyone in an open room,
+ * where everyone is, reaches, for `ROOM_MENTION_PUSHES` and `ROOM_MENTION_NOTIFICATIONS`: those at
+ * @mentions or all messages, as a mention of each of them would.
+ */
+const REACHED_BY_ROOM_MENTION = `memberships.involvement IN ('everything', 'mentions')`;
+
+/** Where a new message is pushed (`pushesOfMessage`), to those `REACHED_BY_MESSAGE` picks. */
+export const MESSAGE_PUSHES = pushesOfMessage(REACHED_BY_MESSAGE);
+
+/** Where a new message that notifies everyone in its room is pushed (`pushesOfMessage`), to those `REACHED_BY_ROOM_MENTION` picks. */
+export const ROOM_MENTION_PUSHES = pushesOfMessage(REACHED_BY_ROOM_MENTION);
+
+/** Whose apps a new message is sent to (`notificationsOfMessage`), of those a JSON list ?11 names, as `MESSAGE_PUSHES` pushes it. */
+export const MESSAGE_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_MESSAGE, "?11");
+
+/** Whose apps a new message that notifies everyone in its room is sent to, of those a JSON list ?8 names, as `ROOM_MENTION_PUSHES` pushes it. */
+export const ROOM_MENTION_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_ROOM_MENTION, "?8");
 
 /**
  * The statement that finds where the new message of `event`, in room `roomId`, is pushed, with the people
@@ -2472,15 +2612,50 @@ export const ROOM_MENTION_PUSHES = pushesOfMessage(`memberships.involvement IN (
  */
 function messagePushesOf(
   roomId: RoomId,
-  { seq, userId, at, threadOnly, message }: RoomEvent & { message: PushedMessage },
+  event: RoomEvent & { message: PushedMessage },
   seeing: string,
   guests: boolean,
   activeIds: UserId[],
   now: string,
 ): Statement {
+  return reachOf({ room: ROOM_MENTION_PUSHES, others: MESSAGE_PUSHES }, roomId, event, seeing, guests, activeIds, now);
+}
+
+/**
+ * The statement that finds whose apps the new message of `event` is sent to as a notification, as
+ * `messagePushesOf` finds where it's pushed, of those a JSON list `apps` names: `ROOM_MENTION_NOTIFICATIONS`
+ * or `MESSAGE_NOTIFICATIONS`.
+ */
+function messageNotificationsOf(
+  roomId: RoomId,
+  event: RoomEvent & { message: PushedMessage },
+  seeing: string,
+  guests: boolean,
+  activeIds: UserId[],
+  now: string,
+  apps: string,
+): Statement {
+  return reachOf({ room: ROOM_MENTION_NOTIFICATIONS, others: MESSAGE_NOTIFICATIONS }, roomId, event, seeing, guests, activeIds, now, apps);
+}
+
+/**
+ * The statement of `reaching` that finds whom the new message of `event` reaches, as `messagePushesOf`
+ * says: `room` for one that notifies everyone in the room, and `others` for any other, given `after`
+ * once their parameters are.
+ */
+function reachOf(
+  reaching: { room: string; others: string },
+  roomId: RoomId,
+  { seq, userId, at, threadOnly, message }: RoomEvent & { message: PushedMessage },
+  seeing: string,
+  guests: boolean,
+  activeIds: UserId[],
+  now: string,
+  ...after: string[]
+): Statement {
   const shared = [roomId, userId, seeing, seq, guests ? 1 : 0, now, at] as const;
-  if (notifiesEveryone(message)) return statement(ROOM_MENTION_PUSHES, ...shared);
-  return statement(MESSAGE_PUSHES, ...shared, threadOnly ? 0 : 1, JSON.stringify(mentionedBy(message, activeIds)), JSON.stringify(message.followerIds ?? []));
+  if (notifiesEveryone(message)) return statement(reaching.room, ...shared, ...after);
+  return statement(reaching.others, ...shared, threadOnly ? 0 : 1, JSON.stringify(mentionedBy(message, activeIds)), JSON.stringify(message.followerIds ?? []), ...after);
 }
 
 /** Whether `message` notifies everyone in its room, as @channel does, and @everyone in an open room. */
@@ -2544,6 +2719,20 @@ interface PushRow extends DeliveryRow {
 }
 
 interface InvitationPushRow extends DeliveryRow {
+  kind: RoomKind;
+  name: string | null;
+  inviter_name: string;
+}
+
+/** Someone a new message's notification is for, with its room and its author's name. */
+interface NotifiedRow extends UserIdRow {
+  kind: RoomKind;
+  name: string | null;
+  author_name: string;
+}
+
+/** Someone an invitation's notification is for, with its room and the name of whoever invites. */
+interface InvitedRow extends UserIdRow {
   kind: RoomKind;
   name: string | null;
   inviter_name: string;
@@ -4178,13 +4367,14 @@ export class WorkspaceStore {
   }
 
   /**
-   * Links `account`, at a single sign-on provider, to whoever here has `emailAddress`, which the provider
-   * says it verified, whatever its case, its membership read at `checkedAt`: only if one person does, who
-   * can have an account connected and isn't connected to another there. Answers whom it linked it to.
+   * Links `account`, at the single sign-on provider or the Memberful site, as `via` says, to whoever here
+   * has `emailAddress`, which the provider says it verified, or a code Ember emailed proved the member's,
+   * whatever its case, its membership read at `checkedAt`: only if one person does, who can have an
+   * account connected and isn't connected to another there. Answers whom it linked it to.
    */
-  async linkVerifiedEmail(account: LinkedAccount, emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
+  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
     const { issuer, subject, name, emailAddress: shown } = account;
-    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress);
+    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
     return row?.user_id ?? null;
   }
 
@@ -4351,13 +4541,14 @@ export class WorkspaceStore {
    * whether it queued any.
    */
   async disconnectIdentity(userId: UserId, issuer: string, passwordDigest: string, ended: EndedByPassword): Promise<Disconnection> {
-    const [queued, , , , , unlinked] = await this.db.batch([
+    const [queued, , , , , , unlinked] = await this.db.batch([
       // Before their sessions go, which it finds their sockets by, and before the link, which each checks.
       statement(QUEUE_DISCONNECTED_SESSION_REVOCATIONS, userId, issuer, passwordDigest, SESSION_TAG_PREFIX, ended.code, ended.dueAt, ended.kept),
       statement(`DELETE FROM sessions WHERE user_id = ?1 AND id <> ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.kept),
       statement(`UPDATE sessions SET transfers_since = ?5 WHERE id = ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.kept, ended.dueAt),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint IS NOT ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.pushEndpoint),
       statement(`DELETE FROM pending_identities WHERE user_id = ?1 AND ${DISCONNECTING}`, userId, issuer, passwordDigest),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?1 AND ${DISCONNECTING}`, userId, issuer, passwordDigest),
       statement(DISCONNECT_IDENTITY, userId, issuer, passwordDigest),
     ]);
     return { disconnected: unlinked!.length > 0, queued: queued!.length > 0 };
@@ -4440,14 +4631,20 @@ export class WorkspaceStore {
 
   /**
    * Counts a time someone asked Ember to email `emailAddress`, whatever its case, at `now`: a link to join
-   * with it at the email domains, or a code to reset its password. Answers how many times it's been asked
-   * for in the hour its count is of, and when that hour began, which starts again once `since` is past,
-   * when the counts whose hour is over are forgotten.
+   * with it at the email domains, or a code to reset its password or sign in with Memberful. Answers how
+   * many times it's been asked for in the hour its count is of, and when that hour began, which starts
+   * again once `since` is past, when the counts whose hour is over are forgotten.
    */
   async countEmailRequest(emailAddress: string, now: string, since: string): Promise<{ count: number; countedSince: string }> {
     const [, counted] = await this.db.batch([statement(FORGET_EMAIL_LINK_REQUESTS, since), statement(COUNT_EMAIL_LINK_REQUEST, emailAddress, now, since)]);
     const [row] = counted as Array<{ count: number; counted_since: string }>;
     return { count: row!.count, countedSince: row!.counted_since };
+  }
+
+  /** How many times `countEmailRequest` has counted `emailAddress` in the hour its count is of, if that hour began after `since`, and else 0. */
+  async emailRequestsOf(emailAddress: string, since: string): Promise<number> {
+    const [row] = await this.db.all<{ count: number }>(EMAIL_LINK_REQUESTS_OF, emailAddress, since);
+    return row?.count ?? 0;
   }
 
   /** Takes back a time `countEmailRequest` counted `emailAddress` in the hour that began at `countedSince`, unless its count has started again since. */
@@ -4497,6 +4694,63 @@ export class WorkspaceStore {
   async passwordResetHolder(emailAddress: string, codeDigest: string, now: string): Promise<UserId | null> {
     const [row] = await this.db.all<{ user_id: UserId }>(PASSWORD_RESET_HOLDER, emailAddress, now, codeDigest);
     return row?.user_id ?? null;
+  }
+
+  /**
+   * Keeps `code`, the code Ember emailed an address to sign in with Memberful, in place of any it had,
+   * deleting in the same batch the codes that stopped working by the time it was made, which nobody used,
+   * so that those don't pile up.
+   */
+  async saveMemberfulCode({ emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulCode): Promise<void> {
+    await this.db.batch([statement(FORGET_EXPIRED_MEMBERFUL_CODES, createdAt), statement(SAVE_MEMBERFUL_CODE, emailAddress, codeDigest, site, createdAt, expiresAt)]);
+  }
+
+  /**
+   * Counts a try of the code to sign in with Memberful that works, at `now`, for `emailAddress`, whatever
+   * its case, while it has tries left, answering its digest, to check the code tried against, and the site
+   * it was emailed for, or null while no code works for the address. Either way it changes what's stored
+   * (`passingChange`), so that how soon it answers doesn't say which.
+   */
+  async tryMemberfulCode(emailAddress: string, now: string): Promise<{ codeDigest: string; site: string } | null> {
+    const results = await this.db.batch([...passingChange(), statement(TRY_MEMBERFUL_CODE, emailAddress, now, PASSWORD_RESET_CODE_TRIES)]);
+    const [row] = results.at(-1) as Array<{ code_digest: string; site: string }>;
+    return row ? { codeDigest: row.code_digest, site: row.site } : null;
+  }
+
+  /** Spends the code to sign in with Memberful whose digest is `codeDigest`, while it works for `emailAddress` at `now`, answering whether it did. */
+  async spendMemberfulCode(emailAddress: string, codeDigest: string, now: string): Promise<boolean> {
+    return (await this.db.all(SPEND_MEMBERFUL_CODE, emailAddress, now, codeDigest)).length > 0;
+  }
+
+  /**
+   * Keeps `code`, a code Ember emailed the address a Memberful account has for someone here to connect
+   * that account to theirs, in place of any they had, unless they can't connect one anymore or their
+   * password has changed since it checked out, deleting in the same batch the codes that stopped working
+   * by the time it was made, which nobody used.
+   */
+  async saveMemberfulConnectionCode({ userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulConnectionCode): Promise<void> {
+    await this.db.batch([
+      statement(FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES, createdAt),
+      statement(SAVE_MEMBERFUL_CONNECTION_CODE, userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt),
+    ]);
+  }
+
+  /**
+   * Counts a try of the code that works, at `now`, for `userId` to connect the Memberful account with
+   * `emailAddress`, whatever its case, while it has tries left, answering its digest, to check the code
+   * tried against, the site it was emailed for and the password it goes with, or null while none works.
+   * It writes whether or not there's one, since one is kept only for an address a member has, which how
+   * soon it answers mustn't say to someone who asked for codes for others' addresses (`passingChange`).
+   */
+  async tryMemberfulConnectionCode(userId: UserId, emailAddress: string, now: string): Promise<TriedMemberfulConnectionCode | null> {
+    const results = await this.db.batch([...passingChange(), statement(TRY_MEMBERFUL_CONNECTION_CODE, userId, emailAddress, now, PASSWORD_RESET_CODE_TRIES)]);
+    const [row] = results.at(-1) as Array<{ code_digest: string; site: string; password_digest: string }>;
+    return row ? { codeDigest: row.code_digest, site: row.site, passwordDigest: row.password_digest } : null;
+  }
+
+  /** Spends `userId`'s code to connect a Memberful account whose digest is `codeDigest`, while it works at `now`, answering whether it did. */
+  async spendMemberfulConnectionCode(userId: UserId, codeDigest: string, now: string): Promise<boolean> {
+    return (await this.db.all(SPEND_MEMBERFUL_CONNECTION_CODE, userId, now, codeDigest)).length > 0;
   }
 
   /** Whether `userId` may sign in with a password while Memberful is members only, as an active administrator, or someone who joined with an invitation, may. */
@@ -4642,6 +4896,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
     ]);
     return queued!.length > 0;
@@ -4700,6 +4955,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM blocks WHERE user_id = ?1 OR blocked_id = ?1`, userId),
       statement(`DELETE FROM identities WHERE user_id = ?`, userId),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`DELETE FROM app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
@@ -5183,6 +5439,18 @@ export class WorkspaceStore {
     return invitationPushes(roomId, await this.db.all<InvitationPushRow>(INVITATION_PUSHES, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now));
   }
 
+  /**
+   * The notification of an invitation into room `roomId`'s huddle by `by`, as `invitationPushes` would
+   * push it, for the apps of those of `userIds` it reaches: none when it reaches nobody.
+   */
+  async invitationNotifications(roomId: RoomId, by: UserId, userIds: UserId[], guests: boolean): Promise<AppNotifications[]> {
+    const now = new Date().toISOString();
+    const rows = await this.db.all<InvitedRow>(INVITATION_NOTIFICATIONS, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now);
+    if (rows.length === 0) return [];
+    const [{ kind, name, inviter_name }] = rows as [InvitedRow];
+    return [{ id: `huddle:${roomId}:${crypto.randomUUID()}`, notification: invitationPayload(roomId, { kind, name }, inviter_name), userIds: userIdsOf(rows) }];
+  }
+
   /** The huddle going on in a room, or null when none is. */
   async liveHuddle(roomId: RoomId): Promise<LiveHuddle | null> {
     const [row] = await this.db.all<HuddleRow>(HUDDLE, roomId);
@@ -5394,15 +5662,18 @@ export class WorkspaceStore {
    * each of them, and to those of `activeIds` in it for @here. It answers the bots' webhooks each new
    * message is delivered to, but for a bot's reply to one, which reaches the room as any message does
    * but goes to no webhook. A message marks, counts and pushes for nobody who joined the room after it was
-   * written, as someone can before the room tells the Workspace of it.
+   * written, as someone can before the room tells the Workspace of it. Whether or not it's pushing, it
+   * answers the notifications of each new message for the apps of those of `apps` it reaches as it
+   * would push them, apps that show notifications themselves.
    */
-  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = []): Promise<AppliedEvents> {
+  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = [], apps: UserId[] = []): Promise<AppliedEvents> {
     const viewers = JSON.stringify(viewerIds);
     const last = events.at(-1)!.seq;
     const message = events.findLast(isRoomMessage);
     // When the latest message came, which a clock behind can make earlier than one logged before it.
     const messageAt = message && events.reduce((latest, event) => (isRoomMessage(event) && event.at > latest ? event.at : latest), message.at);
     const now = new Date().toISOString();
+    const notifying = apps.length > 0 ? JSON.stringify(apps) : null;
     const statements: Statement[] = [];
     const applied = events.map((event) => {
       const { seq, kind, userId, at } = event;
@@ -5413,10 +5684,12 @@ export class WorkspaceStore {
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;
       const pushes = pushing && event.message ? statements.push(messagePushesOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now)) - 1 : null;
+      const notified =
+        notifying !== null && event.message ? statements.push(messageNotificationsOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now, notifying)) - 1 : null;
       // A bot's reply is never delivered to webhooks, as Campfire posts one without delivering it, nor is
       // @ember's answer, which is a reply too.
       const bots = kind === "message" && mentions !== null ? statements.push(statement(MESSAGE_BOTS, roomId, userId, mentions, seq)) - 1 : null;
-      return { event, marks, mentioned, pushes, bots };
+      return { event, marks, mentioned, pushes, notified, bots };
     });
     const told = statements.length;
     statements.push(...(message ? [statement(TOLD_OF_DIRECT_MESSAGE, roomId, message.seq), statement(APPLIED_WITH_MESSAGE, last, roomId, messageAt!)] : [statement(APPLIED, last, roomId)]));
@@ -5433,10 +5706,11 @@ export class WorkspaceStore {
       }
     }
     const pushes = applied.flatMap(({ event, pushes: at }) => (at === null ? [] : messagePushes(roomId, event, results[at] as PushRow[])));
+    const notifications = applied.flatMap(({ event, notified: at }) => (at === null ? [] : messageNotifications(roomId, event, results[at] as NotifiedRow[])));
     const deliveries = applied.flatMap(({ event, bots: at }) => (at === null ? [] : messageDeliveries(event, results[at] as MessageBotRow[])));
     const webhooks = deliveries.flatMap(({ answers, ...delivery }) => (answers ? [] : [delivery]));
     const asks = deliveries.flatMap(({ answers, ...ask }) => (answers ? [ask] : []));
-    return { marks, active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null, pushes, webhooks, asks };
+    return { marks, active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null, pushes, notifications, webhooks, asks };
   }
 
   /** Whether push subscription `id` is still saved, for someone active whose notifications aren't paused (`PUSHABLE`). */
@@ -6127,6 +6401,7 @@ export class WorkspaceStore {
       statement(`UPDATE sessions SET transfers_since = ? WHERE id = ?`, ended.dueAt, ended.kept),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint IS NOT ?`, userId, ended.pushEndpoint),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(UNLINK_ON_NEW_PASSWORD, userId, emailAddress),
       change,
     ]);

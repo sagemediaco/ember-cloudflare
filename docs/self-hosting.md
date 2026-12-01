@@ -192,11 +192,13 @@ Before a release with big changes, Ember may publish betas of it, such as `v0.5.
 [releases page](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases), marked as
 pre-releases, for trying what's coming. Nobody gets one without asking: Update Ember brings a copy
 releases alone, and a copy whose update script predates betas, as Ember 0.4.2's and earlier do,
-doesn't see them at all. While a beta is out ahead of the newest release, General offers it to an
-Ember on the newest release, in a reddish box of its own under the Ember card, since a beta is
-experimental: **Ember 0.6 beta 1 is out to try**, with its notes and how to try it. Admin on the rail
-has no dot for it. To know, the Worker asks GitHub for Ember's tags as `git ls-remote` does, with its
-check for the latest release, telling it nothing but the version it is.
+doesn't see them at all. While a beta is out ahead of the newest release, General offers it to any
+Ember it's newer than, in a reddish box of its own under the Ember card, since a beta is
+experimental: **Ember 0.6 beta 1 is out to try**, with its notes and how to try it. The box is there
+beside a release to update to, so that a new beta isn't missed, but not on an earlier beta no release
+has passed, whose card says the new beta is available, as Update Ember brings it. Admin on the rail
+has no dot for the box. To know, the Worker asks GitHub for Ember's tags as `git ls-remote` does,
+with its check for the latest release, telling it nothing but the version it is.
 
 To try a beta:
 
@@ -207,13 +209,15 @@ To try a beta:
   `pnpm build`, which `pnpm dev` serves the app from, `pnpm dev`, and `pnpm seed` for a community
   to try it in, as [Development](development.md#getting-started) says.
 - On a copy you have: run its beta workflow, **Update Ember to its newest beta**, from the Actions
-  tab, and merge the pull request it opens. For a copy the deploy told the Worker about, General's
-  **Open GitHub action to try it** opens the workflow on GitHub, where **Run workflow** runs it, or,
-  while the copy hasn't the workflow, **Add GitHub action to try betas** opens GitHub's editor with
-  Ember's filled in, `apps/worker/scripts/update-ember-beta.yml`, for you to commit. It runs the update
-  script from Ember's newest release or beta rather than the copy's own, so it works however old the
-  copy is. Update Ember's **Take Ember's newest beta** box, in the workflow Ember has had since 0.5
-  beta 1, does the same with the copy's own script. Elsewhere, as on GitLab, run the beta's script in a
+  tab, and merge the pull request it opens. As it opens that, the run closes any update still open
+  for an earlier version, deleting its branch, which turns its release down, as closing it would.
+  For a copy the deploy told the Worker about, General's **Open GitHub action to try it** opens the
+  workflow on GitHub, where **Run workflow** runs it, or, while the copy hasn't the workflow,
+  **Add GitHub action to try betas** opens GitHub's editor with Ember's filled in,
+  `apps/worker/scripts/update-ember-beta.yml`, for you to commit. It runs the update script from
+  Ember's newest release or beta rather than the copy's own, so it works however old the copy is.
+  Update Ember's **Take Ember's newest beta** box, in the workflow Ember has had since 0.5 beta 1,
+  does the same with the copy's own script. Elsewhere, as on GitLab, run the beta's script in a
   clone of the copy, and push the branch it makes:
 
   ```sh
@@ -232,10 +236,11 @@ A copy that runs a beta is offered the betas after it, then the release, each as
 any update's, and from then on releases alone, until it asks for a beta again. A pull request for a
 beta it asked for stays open until a release passes it. Its General says it's a beta, ahead of the
 newest release, and the newest beta until a later one is out, which it says is available, then the
-release, as Admin's dot does. General learned of betas in 0.5 beta 2, so 0.5 beta 1's says nothing of
-the betas after it, though Update Ember and the beta workflow bring them. A beta's migrations count as
-released ones, so a copy goes from beta to beta to release as it does from release to release, and
-reverting a beta's update leaves tables the release before it still works with.
+release, as Admin's dot does, beside the box for any beta out ahead of it. General learned of betas
+in 0.5 beta 2, so 0.5 beta 1's says nothing of the betas after it, though Update Ember and the beta
+workflow bring them. A beta's migrations count as released ones, so a copy goes from beta to beta to
+release as it does from release to release, and reverting a beta's update leaves tables the release
+before it still works with.
 
 ### The build's token
 
@@ -452,19 +457,45 @@ While it's on, the sign-in page offers Member? Sign in with Memberful under its 
 active subscription, or the all access pass, signs in as the person their Memberful account is
 linked to, or else joins as a new member, in every open room, and goes on from a welcome page where
 they choose their photo, name and username, which starts as their name in lowercase letters and
-numbers. Everyone else joins and signs in as before. Accounts are linked by the Memberful site and the member's id there, never by email
-address, since Memberful lets anyone register an address without proving it's theirs: someone new
-whose Memberful email address someone here has already is turned away, and asked to sign in with
-their password. At another address, even the same site's, every member would be someone new, so
-once anyone has signed in with Memberful, Set up Memberful keeps the site, asking only for its keys,
-and a `MEMBERFUL_URL` should keep it too. Turning Memberful off stops anyone new joining with it, but
+numbers. Everyone else joins and signs in as before. Accounts are linked by the Memberful site and
+the member's id there, not by email address, since Memberful lets anyone register an address without
+proving it's theirs: someone new whose Memberful email address someone here has already is turned
+away, and asked to sign in with their password, unless a code Ember emailed proved the address theirs,
+below. At another address, even the same site's, every member would be someone new, so once anyone
+has signed in with Memberful, Set up Memberful keeps the site, asking only for its keys, and a
+`MEMBERFUL_URL` should keep it too. Turning Memberful off stops anyone new joining with it, but
 whoever signed in with it has no password, so they keep signing in with it, and the sign-in page
 keeps offering it, while Ember has the keys.
 
+While Ember can send email, below, and has the custom app's API key, which Set up Memberful always
+has, and the deployment's secrets have as `MEMBERFUL_API_KEY`, Sign in with Memberful asks for the
+member's email address on the sign-in page itself, rather than sending them to Memberful's page. Email
+me a code emails that address an 8-digit code once Memberful's admin API finds a member with it, and
+the code signs them in as Memberful's page does. It works as a password reset's does: for 15 minutes,
+5 tries and only until a newer one is sent, each try counting against sign-in's limit, and Ember emails
+an address at most 3 times an hour, counting the other emails it sends it. Turnstile checks each ask
+while Ember has its keys, and until then each network can ask for 10 codes an hour. The page says the
+same whether or not Memberful has a member with the address, and Ember asks Memberful who has it again
+only once the code is right. Under the form, Prefer Memberful's page? Continue with Memberful signs in
+there instead. Memberful's documentation doesn't name the admin API's query for a member by email
+address, so Ember finds it in the API's schema, and emails no codes, saying why in the Worker's logs,
+should the schema stop having exactly one.
+
+Since the code proves the address is the member's, it also signs in someone here who proved the
+address theirs too, by joining with an invitation or Email domain's link, which Ember emailed to it,
+and hasn't changed it since: their Memberful account is connected to theirs, as connecting it from
+their profile does, below, so their membership counts as anyone's from then on, and they keep their
+password. Anyone else here with the address is asked for their password instead, as on Memberful's
+page: an administrator, who connects Memberful from their profile, and someone whose address nothing
+proved, such as one who joined with the join link, where anyone can type a colleague's address. Only a
+member with an active membership is connected this way, and never to an account connected to another
+member of the site already.
+
 Members only, under Memberful, keeps Ember to the site's members: the sign-in page offers Sign in
-with Memberful in place of its form, Open, the join link and signing in with just a name are off,
-and only administrators and the people they invite sign in with a password, who need no membership.
-Sessions people have go on, and turning it off brings the other ways and passwords back.
+with Memberful in place of its form, asking for a code itself while Ember emails them, Open, the join
+link and signing in with just a name are off, and only administrators and the people they invite sign
+in with a password, who need no membership. Sessions people have go on, and turning it off brings the
+other ways and passwords back.
 
 While Memberful is members only, someone with an account from before connects their Memberful
 account to it with their password: from the Memberful section of their profile, or as they sign in
@@ -473,6 +504,16 @@ signed in as themselves, and from then on they sign in with Memberful, and their
 as anyone's. A connection is good for one try within ten minutes, and a new password, theirs or a
 reset, forgets the ones the old one started. Administrators, and the people they invite, can connect
 one too, and sign in either way.
+
+While Ember emails codes to sign in with, above, the profile's Memberful section asks for one too:
+with their password, Email me a code emails the address their Memberful account has, their own to
+begin with, a code that connects that account to theirs on the profile itself, keeping them signed
+in, and Prefer Memberful's page? Connect there connects on Memberful's page instead. It works as the
+sign-in page's code does, for 15 minutes and 5 tries, emailed only once Memberful finds a member with
+the address, and the section says the same whether or not it does. Each network can ask for 10 an
+hour, whether or not Ember has Turnstile's keys, since nothing checks the profile's asks. A code works
+only for the person who asked for it, with the address it went to, and while their password is the
+one they gave: a new one, theirs or a reset, forgets it.
 
 The Memberful section of a profile names the account that's connected, as Memberful describes it,
 and Disconnect Memberful, with their password, unlinks it and ends their other sessions, as a new
@@ -646,7 +687,8 @@ with [Cloudflare Email Service](https://developers.cloudflare.com/email-service/
 binds as `EMAIL`. Under Email, in Workspace settings' Membership, Set up email walks an administrator
 through either, then the From address Ember's email comes from, under the community's name unless it
 names another, and sends them a test email as it finishes, so that it checks itself. Turning
-on Email domain, or Invite by email's Set up email, opens it too while Ember can't send email. Stop
+on Email domain, or Invite by email's Set up email, opens it too while Ember can't send email, as
+does Memberful's card while its members would sign in with a code Ember emails them. Stop
 sending email, beside it, takes the From address away, after which Ember emails nothing until email is
 set up again.
 
